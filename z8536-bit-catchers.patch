@@ -1,0 +1,177 @@
+diff --git a/src/devices/machine/z8536.cpp b/src/devices/machine/z8536.cpp
+index 74d38e79fe8..44f5582a970 100644
+--- a/src/devices/machine/z8536.cpp
++++ b/src/devices/machine/z8536.cpp
+@@ -292,6 +292,11 @@ u8 cio_base_device::read_register(offs_t offset)
+ 		data = m_output[PORT_A];
+ 		if (m_register[PORT_A_DATA_DIRECTION] != 0)
+ 			data = (data & ~m_register[PORT_A_DATA_DIRECTION]) | (m_read_pa() & m_register[PORT_A_DATA_DIRECTION]);
++		{
++			// catcher bits read as the latch, not as the pin
++			u8 const caught = m_register[PORT_A_DATA_DIRECTION] & m_register[PORT_A_SPECIAL_IO_CONTROL];
++			data = (data & ~caught) | (port_data_in(PORT_A, true) & caught);
++		}
+ 		break;
+ 
+ 	case PORT_B_DATA:
+@@ -299,6 +304,11 @@ u8 cio_base_device::read_register(offs_t offset)
+ 		data = m_output[PORT_B];
+ 		if (m_register[PORT_B_DATA_DIRECTION] != 0)
+ 			data = (data & ~m_register[PORT_B_DATA_DIRECTION]) | (m_read_pb() & m_register[PORT_B_DATA_DIRECTION]);
++		{
++			// catcher bits read as the latch, not as the pin
++			u8 const caught = m_register[PORT_B_DATA_DIRECTION] & m_register[PORT_B_SPECIAL_IO_CONTROL];
++			data = (data & ~caught) | (port_data_in(PORT_B, true) & caught);
++		}
+ 		break;
+ 
+ 	case PORT_C_DATA:
+@@ -550,11 +560,15 @@ void cio_base_device::write_register(offs_t offset, u8 data)
+ 
+ 	case PORT_A_DATA:
+ 		m_output[PORT_A] = data;
++		// a 0 written over a 1s catcher is what clears it
++		m_catch[PORT_A] &= data;
+ 		m_write_pa(data ^ m_register[PORT_A_DATA_PATH_POLARITY]);
+ 		break;
+ 
+ 	case PORT_B_DATA:
+ 		m_output[PORT_B] = data;
++		// a 0 written over a 1s catcher is what clears it
++		m_catch[PORT_B] &= data;
+ 		m_write_pb(data ^ m_register[PORT_B_DATA_PATH_POLARITY]);
+ 		break;
+ 
+@@ -634,8 +648,20 @@ void cio_base_device::write_register(offs_t offset, u8 data)
+ 
+ 	case PORT_A_DATA_PATH_POLARITY:
+ 	case PORT_B_DATA_PATH_POLARITY:
++		{
+ 		LOG("%s CIO Port %c Data Path Polarity: %02x\n", machine().describe_context(), BIT(offset, 3) ? 'B' : 'A', data);
+ 		m_register[offset] = data;
++
++		/*  Inverting the data path is how software catches the OTHER edge with
++		    a 1s catcher: flip the polarity and the level sitting on the pin
++		    right now becomes a 1, which the catcher has to latch there and
++		    then.  */
++		int const port = BIT(offset, 3) ? PORT_B : PORT_A;
++		u8 const caught = m_register[PORT_A_DATA_DIRECTION + (port << 3)]
++						& m_register[PORT_A_SPECIAL_IO_CONTROL + (port << 3)];
++		m_catch[port] |= (m_input[port] ^ data) & caught;
++		match_pattern(port);
++		}
+ 		break;
+ 
+ 	case PORT_A_DATA_DIRECTION:
+@@ -854,24 +880,46 @@ void cio_base_device::gate(int id, int state)
+ //  match_pattern -
+ //-------------------------------------------------
+ 
++//-------------------------------------------------
++//  port_data_in - the input register of a bit port
++//-------------------------------------------------
++
++/*  A bit that is an input (DDR = 1) and is marked special (SIOR = 1) is a 1s
++    catcher: the input register latches a 1 the moment one appears on the pin
++    and holds it until the port's data register is written with a 0 in that
++    position.  Everything that looks at the port - the pattern match and a read
++    of the data register - sees the latch, not the live pin, which is the whole
++    point: it is how a short pulse gets noticed at all.  */
++
++u8 cio_base_device::port_data_in(int port, bool pin)
++{
++	u8 const ddr = m_register[PORT_A_DATA_DIRECTION + (port << 3)];
++	u8 const sio = m_register[PORT_A_SPECIAL_IO_CONTROL + (port << 3)];
++	u8 const dpp = m_register[PORT_A_DATA_PATH_POLARITY + (port << 3)];
++	u8 const caught = ddr & sio;
++
++	u8 const live = ((m_input[port] & ddr) | (m_output[port] & ~ddr)) ^ dpp;
++	// what the pattern match compares: the latched input register
++	u8 const latched = (live & ~caught) | (m_catch[port] & caught);
++	// what a read of the port shows: the pin, OR'd with the latch
++	return pin ? (latched | (live & caught)) : latched;
++}
++
++
+ void cio_base_device::match_pattern(int port)
+ {
+ 	u8 pms = m_register[PORT_A_MODE_SPECIFICATION + (port << 3)];
+-	u8 ddr = m_register[PORT_A_DATA_DIRECTION + (port << 3)];
+ 
+ 	u8 pm = m_register[PORT_A_PATTERN_MASK + (port << 3)];
+ 	u8 pt = m_register[PORT_A_PATTERN_TRANSITION + (port << 3)];
+ 	u8 pp = m_register[PORT_A_PATTERN_POLARITY + (port << 3)];
+ 
+-	u8 dpp = m_register[PORT_A_DATA_PATH_POLARITY + (port << 3)];
+-
+ 	if (pt) {
+ 		logerror("%s: Z8536 Port %c Pattern Transition mode not implemented\n", machine().describe_context(), 'A' + port);
+ 		return;
+ 	}
+ 
+-	u8 data = (m_input[port] & ddr) | (m_output[port] & ~ddr);
+-	data ^= dpp;
++	u8 data = port_data_in(port, false);
+ 	u8 match = 0;
+ 
+ 	for (int bit = 0; bit < 8; bit++) {
+@@ -926,6 +974,15 @@ void cio_base_device::external_port_w(int port, int bit, int state)
+ 
+ 		m_input[port] = (m_input[port] & ~(1 << bit)) | (state << bit);
+ 
++		// a 1s catcher latches the pin, after the data path polarity
++		u8 const sio = m_register[PORT_A_SPECIAL_IO_CONTROL + (port << 3)];
++		u8 const dpp = m_register[PORT_A_DATA_PATH_POLARITY + (port << 3)];
++		if (BIT(ddr & sio, bit) && BIT(m_input[port] ^ dpp, bit))
++		{
++			m_catch[port] |= 1 << bit;
++			LOG("%s CIO Port %c Bit %u caught\n", machine().describe_context(), 'A' + port, bit);
++		}
++
+ 		match_pattern(port);
+ 		}
+ 		break;
+@@ -990,6 +1047,7 @@ void cio_base_device::device_start()
+ 	{
+ 		m_input[i] = 0;
+ 		m_output[i] = 0;
++		m_catch[i] = 0;
+ 		m_buffer[i] = 0;
+ 		m_match[i] = 0;
+ 		m_counter_error[i] = false;
+@@ -1002,6 +1060,7 @@ void cio_base_device::device_start()
+ 	save_item(NAME(m_irq));
+ 	save_item(NAME(m_register));
+ 	save_item(NAME(m_input));
++	save_item(NAME(m_catch));
+ 	save_item(NAME(m_output));
+ 	save_item(NAME(m_buffer));
+ 	save_item(NAME(m_match));
+@@ -1029,6 +1088,7 @@ void cio_base_device::device_reset()
+ 		elem = 0;
+ 	}
+ 
++	m_catch[0] = m_catch[1] = m_catch[2] = 0;
+ 	m_input[0] = m_read_pa();
+ 	m_input[1] = m_read_pb();
+ 	m_input[2] = m_read_pc();
+diff --git a/src/devices/machine/z8536.h b/src/devices/machine/z8536.h
+index b96bdd58a72..1c3843113a6 100644
+--- a/src/devices/machine/z8536.h
++++ b/src/devices/machine/z8536.h
+@@ -395,6 +395,7 @@ protected:
+ 	void count(int id);
+ 	void trigger(int id);
+ 	void gate(int id, int state);
++	u8 port_data_in(int port, bool pin);
+ 	void match_pattern(int port);
+ 	void external_port_w(int port, int bit, int state);
+ 
+@@ -418,6 +419,7 @@ protected:
+ 	// input/output port state
+ 	u8 m_input[3];
+ 	u8 m_output[3];
++	u8 m_catch[3];      // 1s catchers, see match_pattern()
+ 	u8 m_buffer[3];
+ 	u8 m_match[3];
+ 
