@@ -55,3 +55,5 @@ before.
 ## License
 
 BSD-3-Clause, matching the MAME source files it modifies.
+
+Used by the [Microbee GAMMA driver](https://github.com/ajfa/mame-gamma), whose OS relies on the catchers for its keyboard and mouse interrupts.
