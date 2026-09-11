@@ -52,6 +52,13 @@ machine's other CIO users (two counters at 50 Hz and 285 Hz, port A level
 interrupts from the floppy subsystem, port B parallel output) behave as
 before.
 
+## Where to look
+
+This patch came out of emulating a specific machine, and the context is there
+rather than here: <https://github.com/ajfa/alfaskop-system41>, an Ericsson
+Alfaskop System 41, where the bus controller uses the Z8536's 1s catchers to
+latch line events that would otherwise be missed between polls.
+
 ## License
 
 BSD-3-Clause, matching the MAME source files it modifies.
