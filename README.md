@@ -64,3 +64,7 @@ latch line events that would otherwise be missed between polls.
 BSD-3-Clause, matching the MAME source files it modifies.
 
 Used by the [Microbee GAMMA driver](https://github.com/ajfa/mame-gamma), whose OS relies on the catchers for its keyboard and mouse interrupts.
+
+## AI assistance
+
+Written with the help of Claude (Anthropic).
